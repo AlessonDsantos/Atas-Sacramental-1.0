@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ata da Reunião Sacramental</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<style>
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: #f3f4f6;
+  color: #111827;
+}
+.topbar {
+  background: #1f2937;
+  color: white;
+  padding: 20px;
+}
+.topbar h1 { margin: 0 0 12px; }
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+button, .file-label {
+  background: #2563eb;
+  color: white;
+  border: none;
+  padding: 10px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-size: 14px;
+}
+button:hover, .file-label:hover { background: #1d4ed8; }
+.file-label { display: inline-block; }
+.layout {
+  display: grid;
+  grid-template-columns: 2fr 1fr;
+  gap: 20px;
+  padding: 20px;
+}
+.form-panel, .sidebar {
+  background: white;
+  border-radius: 12px;
+  padding: 20px;
+  box-shadow: 0 2px 10px rgba(0,0,0,.08);
+}
+.section {
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  margin-bottom: 16px;
+  overflow: hidden;
+}
+.section h3 {
+  margin: 0;
+  padding: 10px 14px;
+  background: #e5e7eb;
+  font-size: 16px;
+}
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+  padding: 14px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+}
+.field label {
+  font-size: 13px;
+  font-weight: bold;
+  margin-bottom: 4px;
+}
+.field input, .field textarea {
+  width: 100%;
+  padding: 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 14px;
+}
+.field textarea {
+  min-height: 70px;
+  resize: vertical;
+}
+#search {
+  width: 100%; padding: 10px; margin-bottom: 12px;
+  border: 1px solid #cbd5e1; border-radius: 8px;
+}
+.ata-item {
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  padding: 12px;
+  margin-bottom: 10px;
+}
+.ata-item strong { display: block; margin-bottom: 8px; }
+.item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.item-actions button {
+  font-size: 12px;
+  padding: 6px 10px;
+}
+@media (max-width: 900px) {
+  .layout { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <h1>Ata da Reunião Sacramental</h1>
+  <div class="actions">
+    <button onclick="newAta()">Nova Ata</button>
+    <button onclick="saveAta()">Salvar Ata</button>
+    <button onclick="generatePDF()">Gerar PDF</button>
+    <button onclick="exportBackup()">Exportar Backup</button>
+    <label class="file-label">
+      Importar Backup
+      <input type="file" id="backupFile" accept=".json" hidden onchange="importBackup(event)">
+    </label>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="form-panel">
+    <input type="hidden" id="ataId">
+    <div id="formContainer"></div>
+  </section>
+
+  <aside class="sidebar">
+    <h2>Atas Salvas</h2>
+    <input type="text" id="search" placeholder="Buscar por data, ala ou dirigente" oninput="renderList()">
+    <div id="ataList"></div>
+  </aside>
+</main>
+
+<script>
+const STORAGE_KEY = 'atasSacramentais';
+
+const sections = {
+  'Informações Gerais': [
+    'Estaca', 'Ala', 'Data',
+    'Presidida por', 'Dirigida por',
+    'Frequência', 'Regente', 'Pianista/Organista'
+  ],
+  'Abertura': [
+    'Boas-vindas / Reconhecimentos', 'Anúncios',
+    'Hino de Abertura', 'Número do Hino de Abertura', 'Primeira Oração'
+  ],
+  'Ações': [
+    'Ordenanças / Desobrigações / Apoios'
+  ],
+  'Sacramento': [
+    'Hino Sacramental', 'Número do Hino Sacramental'
+  ],
+  'Mensagens': [
+    'Primeiro Orador',
+    'Segundo Orador',
+    'Interlúdio Musical', 'Número do Hino do Interlúdio',
+    'Último Orador',
+    'Observações'
+  ],
+  'Encerramento': [
+    'Último Hino', 'Número do Último Hino', 'Última Oração'
+  ]
+};
+
+function slugify(text) {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+    .toLowerCase();
+}
+
+function buildForm() {
+  const container = document.getElementById('formContainer');
+  container.innerHTML = '';
+
+  Object.entries(sections).forEach(([title, fields]) => {
+    const section = document.createElement('div');
+    section.className = 'section';
+
+    const h3 = document.createElement('h3');
+    h3.textContent = title;
+    section.appendChild(h3);
+
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+
+    fields.forEach(field => {
+      const key = slugify(field);
+      const wrapper = document.createElement('div');
+      wrapper.className = 'field';
+
+      const label = document.createElement('label');
+      label.htmlFor = key;
+      label.textContent = field;
+
+      const input = field.length > 30 || field.includes('Observações')
+        ? document.createElement('textarea')
+        : document.createElement('input');
+
+      input.id = key;
+
+      wrapper.appendChild(label);
+      wrapper.appendChild(input);
+      grid.appendChild(wrapper);
+    });
+
+    section.appendChild(grid);
+    container.appendChild(section);
+  });
+}
+
+function getAtas() {
+  return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+}
+
+function setAtas(atas) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(atas));
+}
+
+function collectFormData() {
+  const data = {};
+  Object.values(sections).flat().forEach(field => {
+    const key = slugify(field);
+    data[key] = document.getElementById(key).value;
+  });
+  return data;
+}
+
+function fillForm(data) {
+  Object.values(sections).flat().forEach(field => {
+    const key = slugify(field);
+    document.getElementById(key).value = data[key] || '';
+  });
+}
+
+function newAta() {
+  document.getElementById('ataId').value = '';
+  document.querySelectorAll('#formContainer input, #formContainer textarea')
+    .forEach(el => el.value = '');
+}
+
+function saveAta() {
+  const atas = getAtas();
+  const idField = document.getElementById('ataId');
+  const data = collectFormData();
+
+  if (!data.data) {
+    alert('Preencha o campo Data.');
+    return;
+  }
+
+  if (idField.value) {
+    const index = atas.findIndex(a => a.id === idField.value);
+    if (index !== -1) {
+      atas[index] = { ...atas[index], ...data };
+    }
+  } else {
+    atas.unshift({
+      id: crypto.randomUUID(),
+      createdAt: new Date().toISOString(),
+      ...data
+    });
+  }
+
+  setAtas(atas);
+  renderList();
+  alert('Ata salva com sucesso.');
+}
+
+function editAta(id) {
+  const ata = getAtas().find(a => a.id === id);
+  if (!ata) return;
+
+  document.getElementById('ataId').value = ata.id;
+  fillForm(ata);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function deleteAta(id) {
+  if (!confirm('Deseja realmente excluir esta ata?')) return;
+  setAtas(getAtas().filter(a => a.id !== id));
+  renderList();
+}
+
+function renderList() {
+  const list = document.getElementById('ataList');
+  const term = document.getElementById('search').value.toLowerCase();
+
+  const filtered = getAtas().filter(ata => {
+    const text = `${ata.data || ''} ${ata.ala || ''} ${ata.dirigida_por || ''}`.toLowerCase();
+    return text.includes(term);
+  });
+
+  if (!filtered.length) {
+    list.innerHTML = '<p>Nenhuma ata encontrada.</p>';
+    return;
+  }
+
+  list.innerHTML = filtered.map(ata => `
+    <div class="ata-item">
+      <strong>${ata.data || 'Sem data'} - ${ata.ala || 'Sem ala'}</strong>
+      <div>Dirigida por: ${ata.dirigida_por || '-'}</div>
+      <div class="item-actions">
+        <button onclick="editAta('${ata.id}')">Editar</button>
+        <button onclick="generatePDF('${ata.id}')">PDF</button>
+        <button onclick="deleteAta('${ata.id}')">Excluir</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function exportBackup() {
+  const blob = new Blob([
+    JSON.stringify(getAtas(), null, 2)
+  ], { type: 'application/json' });
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'backup-atas-sacramentais.json';
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function importBackup(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (!Array.isArray(data)) throw new Error();
+      setAtas(data);
+      renderList();
+      alert('Backup importado com sucesso.');
+    } catch {
+      alert('Arquivo inválido.');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function generatePDF(id = null) {
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF('p', 'mm', 'a4');
+
+  const data = id
+    ? getAtas().find(a => a.id === id)
+    : collectFormData();
+
+  const pageWidth = 210;
+  const margin = 8; // margens menores para aproveitar melhor a página
+  const contentWidth = pageWidth - margin * 2;
+  const pageBottom = 289; // quase até o final da folha
+  const gap = 2; // espaçamento menor
+  let y = 10; // inicia mais próximo do topo
+
+  // Fontes reduzidas para caber em uma página na maioria dos casos
+  const TITLE_FONT = 16;
+  const CHURCH_FONT = 8;
+  const SECTION_FONT = 10;
+  const LABEL_FONT = 7.5;
+  const VALUE_FONT = 7.5;
+
+  function ensureSpace(height) {
+    if (y + height > pageBottom) {
+      doc.addPage();
+      y = 10;
+    }
+  }
+
+  function getValue(field) {
+    return data[slugify(field)] || '';
+  }
+
+  function drawWrappedText(text, x, yPos, width, lineHeight = 3.6) {
+    const lines = doc.splitTextToSize(text, width);
+    lines.forEach((line, i) => {
+      doc.text(line, x, yPos + i * lineHeight);
+    });
+    return lines.length * lineHeight;
+  }
+
+  function drawSection(title, fields, extraLines = []) {
+    const cols = 3;
+    const colWidth = (contentWidth - gap * (cols - 1)) / cols;
+    const headerHeight = 8;
+
+    const blocks = [];
+
+    fields.forEach(field => {
+      const value = getValue(field);
+      if (!value) return;
+
+      doc.setFontSize(VALUE_FONT);
+      const textLines = doc.splitTextToSize(value, colWidth - 2);
+      const textHeight = Math.max(5, textLines.length * 3.6 + 1.5);
+
+      blocks.push({
+        label: field,
+        value,
+        height: 3 + textHeight
+      });
+    });
+
+    extraLines.forEach(line => {
+      blocks.push({
+        label: '',
+        value: line,
+        height: 6
+      });
+    });
+
+    if (!blocks.length) return;
+
+    const rows = [];
+    for (let i = 0; i < blocks.length; i += cols) {
+      const rowBlocks = blocks.slice(i, i + cols);
+      const rowHeight = Math.max(...rowBlocks.map(b => b.height));
+      rows.push({ blocks: rowBlocks, height: rowHeight });
+    }
+
+    const bodyHeight = rows.reduce((sum, row) => sum + row.height + gap, 0) + 1;
+    const totalHeight = headerHeight + bodyHeight + 2;
+
+    ensureSpace(totalHeight);
+
+    // Cabeçalho da seção
+    doc.setFillColor(230, 230, 230);
+    doc.rect(margin, y, contentWidth, headerHeight, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(SECTION_FONT);
+    doc.text(title, margin + 2, y + 5.2);
+    y += headerHeight;
+
+    // Corpo da seção
+    doc.rect(margin, y, contentWidth, bodyHeight);
+
+    let currentY = y + 2;
+
+    rows.forEach(row => {
+      row.blocks.forEach((block, index) => {
+        const x = margin + 2 + index * (colWidth + gap);
+
+        if (block.label) {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(LABEL_FONT);
+          doc.text(block.label, x, currentY + 2.5);
+
+          doc.setFont('helvetica', 'normal');
+          doc.setFontSize(VALUE_FONT);
+          drawWrappedText(block.value, x, currentY + 5.5, colWidth - 2);
+        } else {
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(LABEL_FONT);
+          doc.text(block.value, x, currentY + 4);
+        }
+      });
+
+      currentY += row.height + gap;
+    });
+
+    y += bodyHeight + 2;
+  }
+
+  // Cabeçalho do documento
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(CHURCH_FONT);
+  doc.text('A IGREJA DE JESUS CRISTO DOS SANTOS DOS ÚLTIMOS DIAS', pageWidth / 2, y, { align: 'center' });
+  y += 5;
+
+  doc.setFontSize(TITLE_FONT);
+  doc.text('Ata da Reunião Sacramental', pageWidth / 2, y, { align: 'center' });
+  y += 7;
+
+  // Seções na mesma estrutura visual do formulário de entrada
+  drawSection('Informações Gerais', sections['Informações Gerais']);
+  drawSection('Abertura', sections['Abertura']);
+  drawSection('Ações', sections['Ações']);
+  drawSection('Sacramento', sections['Sacramento']);
+  drawSection('Mensagens', sections['Mensagens'], ['Agradecimentos e Despedidas']);
+  drawSection('Encerramento', sections['Encerramento']);
+
+  const fileName = `ata-sacramental-${data.data || 'sem-data'}.pdf`;
+  doc.save(fileName);
+}
+
+buildForm();
+renderList();
+</script>
+</body>
+</html>
